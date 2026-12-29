@@ -15,6 +15,7 @@ from datetime import datetime
 from pathlib import Path
 
 from rich.console import Console
+from rich.markup import escape
 from rich.progress import BarColumn, Progress, SpinnerColumn, TextColumn, TimeElapsedColumn
 from rich.table import Table
 
@@ -51,6 +52,19 @@ GRADE_STYLES = {
 console = Console()
 
 
+def _positive_int(value: str) -> int:
+    """Pozitif tam sayı argüman doğrulayıcısı."""
+    try:
+        parsed = int(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(
+            f"Geçersiz tam sayı değeri: '{value}'."
+        ) from exc
+    if parsed <= 0:
+        raise argparse.ArgumentTypeError("Zaman aşımı 0'dan büyük bir tam sayı olmalıdır.")
+    return parsed
+
+
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     """Komut satırı argümanlarını ayrıştırır."""
     parser = argparse.ArgumentParser(
@@ -69,7 +83,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     )
     parser.add_argument(
         "--timeout",
-        type=int,
+        type=_positive_int,
         default=DEFAULT_TIMEOUT,
         help=f"İstek zaman aşımı, saniye (varsayılan: {DEFAULT_TIMEOUT})",
     )
@@ -84,16 +98,26 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
 def load_urls(args: argparse.Namespace) -> list[str]:
     """--url veya --file argümanından analiz edilecek URL listesini döndürür."""
-    if args.url:
-        return [args.url]
+    if args.url is not None:
+        url = args.url.strip()
+        if not url:
+            raise ValueError("Geçerli bir URL belirtilmelidir (--url boş olamaz).")
+        return [url]
 
     file_path = Path(args.file)
     if not file_path.is_file():
         raise FileNotFoundError(f"'{args.file}' adında bir dosya bulunamadı.")
 
+    try:
+        content = file_path.read_text(encoding="utf-8-sig")
+    except UnicodeDecodeError as exc:
+        raise ValueError(
+            f"'{args.file}' dosyası UTF-8 olarak okunamadı: {exc}"
+        ) from exc
+
     urls = [
         line.strip()
-        for line in file_path.read_text(encoding="utf-8").splitlines()
+        for line in content.splitlines()
         if line.strip() and not line.strip().startswith("#")
     ]
 
@@ -113,14 +137,14 @@ def analyze_single(url: str, timeout: int) -> dict:
 
 def print_verbose_details(result: dict) -> None:
     """Tek bir site için detaylı başlık analizini terminale yazdırır."""
-    console.print(f"\n[bold cyan]{result['url']}[/bold cyan]")
+    console.print(f"\n[bold cyan]{escape(str(result['url']))}[/bold cyan]")
 
     if result["error"]:
-        console.print(f"  [red]{result['error']}[/red]")
+        console.print(f"  [red]{escape(str(result['error']))}[/red]")
         return
 
     console.print(f"  Durum kodu     : {result['status_code']}")
-    console.print(f"  Son URL        : {result['final_url']}")
+    console.print(f"  Son URL        : {escape(str(result['final_url']))}")
     console.print(f"  HTTPS          : {'Evet' if result['https'] else 'Hayır'}")
     console.print(f"  Yanıt süresi   : {result['response_time_ms']} ms")
     console.print(f"  Yönlendirildi  : {'Evet' if result['redirected'] else 'Hayır'}")
@@ -138,23 +162,25 @@ def print_verbose_details(result: dict) -> None:
         else:
             status = "[red]Eksik[/red]"
 
-        details = header_result["value"] or "-"
+        details = escape(str(header_result["value"] or "-"))
         if header_result["issues"]:
-            details += "\n" + "\n".join(f"• {issue}" for issue in header_result["issues"])
+            details += "\n" + "\n".join(
+                f"• {escape(str(issue))}" for issue in header_result["issues"]
+            )
 
-        detail_table.add_row(header_name, status, details)
+        detail_table.add_row(escape(str(header_name)), status, details)
 
     console.print(detail_table)
 
     if result["critical_issues"]:
         console.print("  [bold red]Kritik Sorunlar:[/bold red]")
         for issue in result["critical_issues"]:
-            console.print(f"    - {issue}")
+            console.print(f"    - {escape(str(issue))}")
 
     if result["recommendations"]:
         console.print("  [bold]Öneriler:[/bold]")
         for rec in result["recommendations"]:
-            console.print(f"    - {rec}")
+            console.print(f"    - {escape(str(rec))}")
 
 
 def print_summary_table(results: list[dict]) -> None:
@@ -169,18 +195,18 @@ def print_summary_table(results: list[dict]) -> None:
     for result in results:
         if result["error"]:
             table.add_row(
-                result["url"],
+                escape(str(result["url"])),
                 "-",
                 "[dim]N/A[/dim]",
                 "-",
-                f"[red]{result['error']}[/red]",
+                f"[red]{escape(str(result['error']))}[/red]",
             )
             continue
 
         grade = result["letter_grade"]
         style = GRADE_STYLES.get(grade, "white")
         status_code = result.get("status_code") or 0
-        url_cell = result["url"]
+        url_cell = escape(str(result["url"]))
         if status_code >= 400:
             url_cell += f" [yellow](HTTP {status_code})[/yellow]"
 
@@ -205,7 +231,9 @@ def print_header_matrix(results: list[dict]) -> None:
         table.add_column(HEADER_ABBREVIATIONS[name], justify="center")
 
     for result in results:
-        label = result["url"].replace("https://", "").replace("http://", "").replace("www.", "")
+        label = escape(
+            str(result["url"]).replace("https://", "").replace("http://", "").replace("www.", "")
+        )
         if result.get("error"):
             table.add_row(label, *["[dim]-[/dim]"] * len(header_names))
             continue
@@ -230,21 +258,21 @@ def export_results(results: list[dict], output: str, timestamp: str) -> None:
     formats = ["json", "csv", "markdown"] if output == "all" else [output]
 
     if "json" in formats:
-        path = export_json(results, REPORTS_DIR)
-        console.print(f"[green]JSON raporu kaydedildi:[/green] {path}")
+        path = export_json(results, REPORTS_DIR, timestamp=timestamp)
+        console.print(f"[green]JSON raporu kaydedildi:[/green] {escape(str(path))}")
 
     if "csv" in formats:
-        path = export_csv(results, REPORTS_DIR)
-        console.print(f"[green]CSV raporu kaydedildi:[/green] {path}")
+        path = export_csv(results, REPORTS_DIR, timestamp=timestamp)
+        console.print(f"[green]CSV raporu kaydedildi:[/green] {escape(str(path))}")
 
     if "markdown" in formats:
-        path = export_markdown(results, REPORTS_DIR)
-        console.print(f"[green]Markdown raporu kaydedildi:[/green] {path}")
+        path = export_markdown(results, REPORTS_DIR, timestamp=timestamp)
+        console.print(f"[green]Markdown raporu kaydedildi:[/green] {escape(str(path))}")
 
     if output == "all":
         chart_paths = generate_all_charts(results, timestamp)
         for chart_path in chart_paths:
-            console.print(f"[green]Grafik kaydedildi:[/green] {chart_path}")
+            console.print(f"[green]Grafik kaydedildi:[/green] {escape(str(chart_path))}")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -254,7 +282,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         urls = load_urls(args)
     except (FileNotFoundError, ValueError) as exc:
-        console.print(f"[bold red]Hata:[/bold red] {exc}")
+        console.print(f"[bold red]Hata:[/bold red] {escape(str(exc))}")
         return 1
 
     results: list[dict] = []
@@ -271,7 +299,7 @@ def main(argv: list[str] | None = None) -> int:
             task = progress.add_task("Analiz ediliyor...", total=len(urls))
 
             for url in urls:
-                progress.update(task, description=f"Analiz ediliyor: {url}")
+                progress.update(task, description=f"Analiz ediliyor: {escape(str(url))}")
                 results.append(analyze_single(url, args.timeout))
                 progress.advance(task)
 
@@ -305,7 +333,7 @@ def main(argv: list[str] | None = None) -> int:
         console.print("\n[yellow]İşlem kullanıcı tarafından durduruldu.[/yellow]")
         return 130
     except Exception as exc:  # pragma: no cover - beklenmeyen hatalar için son çare
-        console.print(f"\n[bold red]Beklenmeyen bir hata oluştu:[/bold red] {exc}")
+        console.print(f"\n[bold red]Beklenmeyen bir hata oluştu:[/bold red] {escape(str(exc))}")
         return 1
 
 

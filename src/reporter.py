@@ -32,12 +32,15 @@ CSV_COLUMNS = [
 ]
 
 
-def export_json(results: list[dict], output_path: str) -> str:
+def export_json(
+    results: list[dict], output_path: str, timestamp: str | None = None
+) -> str:
     """Analiz sonuçlarını zaman damgalı bir JSON dosyasına yazar.
 
     Args:
         results: Her biri bir sitenin analiz/skor sonucunu içeren sözlük listesi.
         output_path: Raporun yazılacağı klasör (yoksa oluşturulur).
+        timestamp: Dosya adında kullanılacak zaman damgası (verilmezse otomatik üretilir).
 
     Returns:
         Oluşturulan JSON dosyasının yolu.
@@ -45,11 +48,12 @@ def export_json(results: list[dict], output_path: str) -> str:
     output_dir = Path(output_path)
     output_dir.mkdir(parents=True, exist_ok=True)
 
-    timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-    file_path = output_dir / f"analysis_{timestamp}.json"
+    now = datetime.now()
+    ts = timestamp or now.strftime("%Y%m%d_%H%M%S")
+    file_path = output_dir / f"analysis_{ts}.json"
 
     payload = {
-        "generated_at": datetime.now().isoformat(),
+        "generated_at": now.isoformat(),
         "site_count": len(results),
         "results": results,
     }
@@ -60,7 +64,9 @@ def export_json(results: list[dict], output_path: str) -> str:
     return str(file_path)
 
 
-def export_csv(results: list[dict], output_path: str) -> str:
+def export_csv(
+    results: list[dict], output_path: str, timestamp: str | None = None
+) -> str:
     """Analiz sonuçlarını zaman damgalı bir CSV dosyasına yazar.
 
     Dosya, Excel'de Türkçe karakterlerin doğru görünmesi için UTF-8 BOM
@@ -69,6 +75,7 @@ def export_csv(results: list[dict], output_path: str) -> str:
     Args:
         results: Her biri bir sitenin analiz/skor sonucunu içeren sözlük listesi.
         output_path: Raporun yazılacağı klasör (yoksa oluşturulur).
+        timestamp: Dosya adında kullanılacak zaman damgası (verilmezse otomatik üretilir).
 
     Returns:
         Oluşturulan CSV dosyasının yolu.
@@ -76,8 +83,9 @@ def export_csv(results: list[dict], output_path: str) -> str:
     output_dir = Path(output_path)
     output_dir.mkdir(parents=True, exist_ok=True)
 
-    timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-    file_path = output_dir / f"analysis_{timestamp}.csv"
+    now = datetime.now()
+    ts = timestamp or now.strftime("%Y%m%d_%H%M%S")
+    file_path = output_dir / f"analysis_{ts}.csv"
 
     rows = []
     for result in results:
@@ -123,22 +131,30 @@ def _format_header_value(value: str) -> str:
     """Markdown tablosunda satırı bozmaması için başlık değerini kısaltır/temizler."""
     if not value:
         return "-"
-    cleaned = value.replace("|", "\\|").replace("\n", " ")
+    cleaned = value.replace("\r\n", " ").replace("\r", " ").replace("\n", " ")
     if len(cleaned) > 80:
         cleaned = cleaned[:77] + "..."
-    return f"`{cleaned}`"
+    cleaned = cleaned.replace("|", "\\|")
+    fence = "`"
+    while fence in cleaned:
+        fence += "`"
+    if cleaned.startswith("`") or cleaned.endswith("`"):
+        return f"{fence} {cleaned} {fence}"
+    return f"{fence}{cleaned}{fence}"
 
 
 def _header_status_label(header_result: dict) -> str:
     """Bir başlığın durumunu Markdown için kısa bir etikete çevirir."""
-    if header_result["valid"]:
+    if header_result.get("valid"):
         return "✅ Geçerli"
-    if header_result["present"]:
+    if header_result.get("present"):
         return "⚠️ Hatalı"
     return "❌ Eksik"
 
 
-def export_markdown(results: list[dict], output_path: str) -> str:
+def export_markdown(
+    results: list[dict], output_path: str, timestamp: str | None = None
+) -> str:
     """Analiz sonuçlarını akademik formatta bir Markdown raporuna yazar.
 
     Rapor; özet istatistikler, karşılaştırmalı tablo, her site için detaylı
@@ -147,6 +163,7 @@ def export_markdown(results: list[dict], output_path: str) -> str:
     Args:
         results: Her biri bir sitenin analiz/skor sonucunu içeren sözlük listesi.
         output_path: Raporun yazılacağı klasör (yoksa oluşturulur).
+        timestamp: Dosya adında kullanılacak zaman damgası (verilmezse otomatik üretilir).
 
     Returns:
         Oluşturulan Markdown dosyasının yolu.
@@ -154,10 +171,10 @@ def export_markdown(results: list[dict], output_path: str) -> str:
     output_dir = Path(output_path)
     output_dir.mkdir(parents=True, exist_ok=True)
 
-    timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-    file_path = output_dir / f"analysis_{timestamp}.md"
-
     now = datetime.now()
+    ts = timestamp or now.strftime("%Y%m%d_%H%M%S")
+    file_path = output_dir / f"analysis_{ts}.md"
+
     valid_results = [r for r in results if not r.get("error")]
 
     lines: list[str] = []
@@ -275,24 +292,32 @@ def export_markdown(results: list[dict], output_path: str) -> str:
 
         lines.append("| Başlık | Durum | Değer | Sorunlar |")
         lines.append("|---|---|---|---|")
+        headers_analysis = r.get("headers_analysis", {})
         for header_name in SECURITY_HEADERS:
-            header_result = r["headers_analysis"].get(header_name, {})
+            header_result = headers_analysis.get(header_name, {})
             status = _header_status_label(header_result)
             value = _format_header_value(header_result.get("value", ""))
             issues = header_result.get("issues", [])
-            issues_cell = "; ".join(issues) if issues else "-"
-            if len(issues_cell) > 120:
-                issues_cell = issues_cell[:117] + "..."
+            if issues:
+                raw_issues = "; ".join(
+                    issue.replace("\r\n", " ").replace("\r", " ").replace("\n", " ")
+                    for issue in issues
+                )
+                if len(raw_issues) > 120:
+                    raw_issues = raw_issues[:117] + "..."
+                issues_cell = raw_issues.replace("|", "\\|")
+            else:
+                issues_cell = "-"
             lines.append(f"| {header_name} | {status} | {value} | {issues_cell} |")
         lines.append("")
 
-        if r["critical_issues"]:
+        if r.get("critical_issues"):
             lines.append("**Kritik Sorunlar:**")
             for issue in r["critical_issues"]:
                 lines.append(f"- {issue}")
             lines.append("")
 
-        if r["recommendations"]:
+        if r.get("recommendations"):
             lines.append("**Öneriler:**")
             for rec in r["recommendations"]:
                 lines.append(f"- {rec}")
@@ -308,7 +333,7 @@ def export_markdown(results: list[dict], output_path: str) -> str:
             present_count = sum(
                 1
                 for r in valid_results
-                if r["headers_analysis"].get(header_name, {}).get("present")
+                if r.get("headers_analysis", {}).get(header_name, {}).get("present")
             )
             header_coverage[header_name] = present_count
 

@@ -12,14 +12,17 @@ from __future__ import annotations
 
 import time
 from typing import Any
+from urllib.parse import urlsplit, urlunsplit
 
 import requests
 from requests.exceptions import ConnectionError, RequestException, SSLError, Timeout
 
 try:
     from curl_cffi import requests as cffi_requests
+    from curl_cffi.requests import exceptions as _cffi_exceptions  # noqa: F401
     _CURL_CFFI_AVAILABLE = True
 except ImportError:
+    cffi_requests = None  # type: ignore[assignment]
     _CURL_CFFI_AVAILABLE = False
 
 from src.headers_config import SECURITY_HEADERS
@@ -35,8 +38,47 @@ _BROWSER_HEADERS = {
 }
 
 
+def _validate_timeout(timeout: int | float) -> None:
+    """Zaman aşımının pozitif bir sayı olduğunu doğrular."""
+    if isinstance(timeout, bool) or timeout <= 0:
+        raise ValueError("Zaman aşımı (timeout) 0'dan büyük olmalıdır.")
+
+
+def _exception_tuple(base: type[Exception], *cffi_names: str) -> tuple[type[Exception], ...]:
+    """requests ve (mevcutsa) curl_cffi istisna sınıflarını birleştirir."""
+    types: list[type[Exception]] = [base]
+    if _CURL_CFFI_AVAILABLE and cffi_requests is not None:
+        cffi_excs = getattr(cffi_requests, "exceptions", None)
+        for name in cffi_names:
+            exc_type = getattr(cffi_excs, name, None)
+            if (
+                isinstance(exc_type, type)
+                and issubclass(exc_type, BaseException)
+                and exc_type not in types
+            ):
+                types.append(exc_type)
+    return tuple(types)
+
+
+def _normalize_url_for_compare(raw_url: str) -> str:
+    """Şema/alan adı harf durumunu ve boş yolu ('/' ile) normalize eder."""
+    parts = urlsplit(raw_url)
+    return urlunsplit((parts.scheme.lower(), parts.netloc.lower(), parts.path or "/", parts.query, ""))
+
+
+def _was_redirected(request_url: str, response: Any) -> bool:
+    """Yanıtın gerçek bir yönlendirme geçirip geçirmediğini döndürür."""
+    if getattr(response, "history", None):
+        return True
+    redirect_count = getattr(response, "redirect_count", 0)
+    if isinstance(redirect_count, int) and not isinstance(redirect_count, bool) and redirect_count > 0:
+        return True
+    return _normalize_url_for_compare(str(response.url)) != _normalize_url_for_compare(request_url)
+
+
 def _fetch(url: str, timeout: int) -> Any:
     """curl_cffi varsa Chrome120 TLS parmakiziyle, yoksa requests ile GET atar."""
+    _validate_timeout(timeout)
     if _CURL_CFFI_AVAILABLE:
         return cffi_requests.get(
             url,
@@ -44,11 +86,12 @@ def _fetch(url: str, timeout: int) -> Any:
             timeout=timeout,
             headers=_BROWSER_HEADERS,
             allow_redirects=True,
+            stream=True,
         )
     session = requests.Session()
     session.headers.update({"User-Agent": USER_AGENT, **_BROWSER_HEADERS})
     try:
-        return session.get(url, timeout=timeout, allow_redirects=True)
+        return session.get(url, timeout=timeout, allow_redirects=True, stream=True)
     finally:
         session.close()
 
@@ -74,6 +117,8 @@ def analyze_url(url: str, timeout: int = DEFAULT_TIMEOUT) -> dict[str, Any]:
                 "response_time_ms": float,
             }
     """
+    _validate_timeout(timeout)
+
     result: dict[str, Any] = {
         "url": url,
         "final_url": url,
@@ -86,6 +131,7 @@ def analyze_url(url: str, timeout: int = DEFAULT_TIMEOUT) -> dict[str, Any]:
     }
 
     start = time.perf_counter()
+    response = None
 
     try:
         response = _fetch(url, timeout)
@@ -93,20 +139,24 @@ def analyze_url(url: str, timeout: int = DEFAULT_TIMEOUT) -> dict[str, Any]:
         result["status_code"] = response.status_code
         result["final_url"] = str(response.url)
         result["headers"] = dict(response.headers)
-        result["redirected"] = bool(response.history) or str(response.url) != url
+        result["redirected"] = _was_redirected(url, response)
         result["https"] = str(response.url).lower().startswith("https://")
 
-    except SSLError:
+    except _exception_tuple(SSLError, "SSLError", "CertificateVerifyError"):
         result["error"] = "SSL sertifika hatası: Sitenin SSL sertifikası doğrulanamadı."
-    except Timeout:
+    except _exception_tuple(Timeout, "Timeout"):
         result["error"] = f"Bağlantı zaman aşımına uğradı ({timeout} saniye)."
-    except ConnectionError:
+    except _exception_tuple(ConnectionError, "ConnectionError"):
         result["error"] = "Bağlantı kurulamadı: Sunucuya erişilemiyor veya adres çözümlenemiyor."
-    except RequestException as exc:
+    except _exception_tuple(RequestException, "RequestException") as exc:
         result["error"] = f"İstek sırasında bir hata oluştu: {exc}"
     except Exception as exc:
         result["error"] = f"İstek sırasında bir hata oluştu: {exc}"
     finally:
+        if response is not None:
+            close = getattr(response, "close", None)
+            if callable(close):
+                close()
         result["response_time_ms"] = round((time.perf_counter() - start) * 1000, 2)
 
     return result

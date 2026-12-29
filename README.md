@@ -66,7 +66,7 @@ python main.py --file data/turkish_sites.txt --output all
 | `--url`      | Analiz edilecek tek bir URL                                         | -          |
 | `--file`     | Her satırda bir URL içeren dosya yolu                               | -          |
 | `--output`   | Çıktı formatı: `terminal`, `json`, `csv`, `markdown`, `all`         | `terminal` |
-| `--timeout`  | İstek zaman aşımı (saniye)                                          | `10`       |
+| `--timeout`  | İstek zaman aşımı (saniye)                                          | `20`       |
 | `--verbose`  | Her site için detaylı başlık analizini gösterir                    | kapalı     |
 
 `--url` ve `--file` birlikte kullanılamaz; ikisinden biri belirtilmelidir.
@@ -79,7 +79,7 @@ python main.py --file data/turkish_sites.txt --output all
 | JSON       | Zaman damgalı, Türkçe karakter destekli ham analiz verisi                  | `output/reports/analysis_*.json`         |
 | CSV        | Excel uyumlu (UTF-8 BOM), karşılaştırma için sütunlu özet                  | `output/reports/analysis_*.csv`          |
 | Markdown   | Akademik formatta özet istatistikler, karşılaştırmalı tablo ve detaylar    | `output/reports/analysis_*.md`           |
-| PNG        | Skor karşılaştırması, not dağılımı ve başlık kullanım oranı grafikleri     | `output/charts/{scores,grades,coverage}_*.png` |
+| PNG        | Skor karşılaştırması, not dağılımı, başlık kullanım oranı ve varlık matrisi grafikleri | `output/charts/{scores,grades,coverage,matrix}_*.png` |
 
 `output/` klasörü `.gitignore` içinde tanımlıdır ve depoya dahil edilmez.
 
@@ -107,12 +107,12 @@ arasında bir yüzdeye dönüştürülür. Site HTTPS kullanmıyorsa toplam skor
 
 | Skor Aralığı | Not |
 |--------------|-----|
-| 90 - 100     | A+  |
-| 80 - 89      | A   |
-| 70 - 79      | B   |
-| 60 - 69      | C   |
-| 50 - 59      | D   |
-| 0 - 49       | F   |
+| 85 - 100     | A+  |
+| 75 - 84      | A   |
+| 65 - 74      | B   |
+| 50 - 64      | C   |
+| 35 - 49      | D   |
+| 0 - 34       | F   |
 
 ## Test Çalıştırma
 

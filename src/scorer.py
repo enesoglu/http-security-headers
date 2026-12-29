@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from src.headers_config import SECURITY_HEADERS
+from src.headers_config import SECURITY_HEADERS, parse_csp_directives
 
 # Tüm başlıkların ağırlıkları toplamı (yüzdelik hesaplama için bölen).
 MAX_POSSIBLE_SCORE = sum(header["weight"] for header in SECURITY_HEADERS.values())
@@ -74,19 +74,39 @@ def critical_issues(analysis_result: dict, headers_analysis: dict) -> list[str]:
     hsts = headers_analysis.get("Strict-Transport-Security", {})
     if not hsts.get("present"):
         issues.append("HSTS (Strict-Transport-Security) başlığı eksik.")
+    elif hsts.get("score", 0.0) == 0.0:
+        issues.append(
+            "HSTS (Strict-Transport-Security) başlığı devre dışı veya geçersiz."
+        )
 
     csp = headers_analysis.get("Content-Security-Policy", {})
     if not csp.get("present"):
         issues.append("Content-Security-Policy (CSP) başlığı eksik.")
-    elif "'unsafe-inline'" in csp.get("value", "").lower():
-        issues.append(
-            "Content-Security-Policy başlığında 'unsafe-inline' kullanılıyor; "
-            "XSS riskini artırıyor."
-        )
+    else:
+        csp_directives = parse_csp_directives(csp.get("value", ""))
+        if "default-src" not in csp_directives and "script-src" not in csp_directives:
+            issues.append(
+                "Content-Security-Policy başlığında default-src veya script-src "
+                "direktifi tanımlanmamış."
+            )
+        else:
+            relevant_csp_values = (
+                csp_directives.get("default-src", [])
+                + csp_directives.get("script-src", [])
+            )
+            if "'unsafe-inline'" in relevant_csp_values:
+                issues.append(
+                    "Content-Security-Policy başlığında 'unsafe-inline' kullanılıyor; "
+                    "XSS riskini artırıyor."
+                )
 
     xfo = headers_analysis.get("X-Frame-Options", {})
     if not xfo.get("present"):
         issues.append("X-Frame-Options başlığı eksik; clickjacking riskine açık.")
+    elif not xfo.get("valid"):
+        issues.append(
+            "X-Frame-Options başlığı geçersiz yapılandırılmış; clickjacking riskine açık."
+        )
 
     return issues
 
