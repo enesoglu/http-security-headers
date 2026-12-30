@@ -37,9 +37,12 @@ def validate_hsts(value: str | None) -> dict:
     for directive in directives:
         if directive.startswith("max-age"):
             parts = directive.split("=", 1)
-            if len(parts) == 2:
+            if len(parts) == 2 and parts[0].strip() == "max-age":
+                raw_val = parts[1].strip()
+                if len(raw_val) >= 2 and raw_val[0] == '"' and raw_val[-1] == '"':
+                    raw_val = raw_val[1:-1].strip()
                 try:
-                    max_age = int(parts[1].strip())
+                    max_age = int(raw_val)
                 except ValueError:
                     max_age = None
 
@@ -60,9 +63,8 @@ def validate_hsts(value: str | None) -> dict:
             f"max-age değeri ({max_age}) önerilen 1 yıldan (31536000 saniye) az."
         )
     else:
-        score = 0.0
-        valid = False
         issues.append("max-age değeri 0 veya negatif; HSTS etkin değil.")
+        return {"valid": False, "score": 0.0, "issues": issues}
 
     if has_subdomains:
         score += 0.15
@@ -79,6 +81,18 @@ def validate_hsts(value: str | None) -> dict:
     return {"valid": valid, "score": score, "issues": issues}
 
 
+def parse_csp_directives(value: str) -> dict[str, list[str]]:
+    """Content-Security-Policy değerini direktif sözlüğüne ayrıştırır."""
+    directives: dict[str, list[str]] = {}
+    for part in value.split(";"):
+        part = part.strip()
+        if not part:
+            continue
+        tokens = part.split()
+        directives[tokens[0].lower()] = [t.lower() for t in tokens[1:]]
+    return directives
+
+
 def validate_csp(value: str | None) -> dict:
     """Content-Security-Policy başlığını doğrular."""
     issues: list[str] = []
@@ -90,13 +104,7 @@ def validate_csp(value: str | None) -> dict:
             "issues": ["Content-Security-Policy başlığı eksik."],
         }
 
-    directives: dict[str, list[str]] = {}
-    for part in value.split(";"):
-        part = part.strip()
-        if not part:
-            continue
-        tokens = part.split()
-        directives[tokens[0].lower()] = [t.lower() for t in tokens[1:]]
+    directives = parse_csp_directives(value)
 
     has_default_src = "default-src" in directives
     has_script_src = "script-src" in directives
@@ -194,6 +202,11 @@ _ACCEPTABLE_REFERRER_POLICIES = {
 }
 
 
+_RECOGNIZED_REFERRER_POLICIES = (
+    _STRICT_REFERRER_POLICIES | _ACCEPTABLE_REFERRER_POLICIES | {"unsafe-url"}
+)
+
+
 def validate_referrer_policy(value: str | None) -> dict:
     """Referrer-Policy başlığını doğrular."""
     issues: list[str] = []
@@ -207,8 +220,9 @@ def validate_referrer_policy(value: str | None) -> dict:
 
     # Virgülle ayrılmış birden fazla (fallback) değer olabilir; tarayıcı
     # geçersiz olanları atlayıp son geçerli değeri kullanır.
-    tokens = [t.strip().lower() for t in value.replace(",", " ").split() if t.strip()]
-    policy = tokens[-1] if tokens else value.strip().lower()
+    tokens = [t.strip().lower() for t in value.split(",") if t.strip()]
+    recognized = [t for t in tokens if t in _RECOGNIZED_REFERRER_POLICIES]
+    policy = recognized[-1] if recognized else (tokens[-1] if tokens else value.strip().lower())
 
     if policy in _STRICT_REFERRER_POLICIES:
         return {"valid": True, "score": 1.0, "issues": issues}
@@ -291,7 +305,7 @@ def validate_coop(value: str | None) -> dict:
             "issues": ["Cross-Origin-Opener-Policy başlığı eksik."],
         }
 
-    value_clean = value.strip().lower()
+    value_clean = value.split(";", 1)[0].strip().lower()
 
     if value_clean == "same-origin":
         return {"valid": True, "score": 1.0, "issues": issues}
@@ -322,7 +336,7 @@ def validate_coep(value: str | None) -> dict:
             "issues": ["Cross-Origin-Embedder-Policy başlığı eksik."],
         }
 
-    value_clean = value.strip().lower()
+    value_clean = value.split(";", 1)[0].strip().lower()
 
     if value_clean in ("require-corp", "credentialless"):
         return {"valid": True, "score": 1.0, "issues": issues}

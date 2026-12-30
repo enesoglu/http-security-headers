@@ -1,5 +1,5 @@
 requests>=2.31.0
-curl_cffi>=0.6.0
+curl_cffi>=0.8.0
 rich>=13.7.0
 matplotlib>=3.8.0
 pandas>=2.1.0
